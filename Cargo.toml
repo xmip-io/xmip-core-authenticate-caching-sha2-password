@@ -1,21 +1,40 @@
 [package]
-name = "xmip-template-rust"
+name = "xmip-core-authenticate-caching-sha2-password"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-repository = "https://github.com/IlleNilsson/xmip-template-rust"
-description = "Starter template for a Rust Xmip module repository."
+repository = "https://github.com/IlleNilsson/xmip-core-authenticate-caching-sha2-password"
+description = "Authenticate by caching_sha2_password, MySQL's login plugin: the scramble, the password in full under TLS or sealed to the server's RSA key, and the server's cache and checks. A xmip-core-authenticate technology."
 publish.workspace = true
 
 [lib]
 path = "src/lib.rs"
 
-# Another estate crate is taken from the root's [workspace.dependencies], by
-# path, under the key the root holds for it, with what is this crate's own
-# beside it (TEMPLATE_SETUP.md, *Depending on another Xmip module*):
-#
-#     xmip-context = { workspace = true }
 [dependencies]
+# A Technology depends on its parent Capability, never the reverse
+# (repository-model.md), and on no sibling (ADR-0050 section 6): the
+# outward and inward seams (authenticate::present, authenticate::admit)
+# and the error they say.
+authenticate = { workspace = true }
+# The mechanism's type (xcore::Mechanism), which this module declares as
+# the one that implements it, and the secret it presents.
+xcore = { workspace = true }
+# The claim a client's answer is for the gates (identify::Presented), with
+# the evidence a password is named by, and the verdict the gates are told
+# (context::Verified).
+identify = { workspace = true }
+context = { workspace = true }
+# The estate's SHA-256 (codec::digest), which the scramble is defined over;
+# its comparison in constant time; the hexadecimal a claim's proof is in;
+# and the operating system's random source, which an RSA key and OAEP's
+# seed are drawn from.
+codec = { workspace = true }
+# RSA-OAEP for the password sent to a server's public key outside TLS, and
+# the server's own key. MySQL pads with OAEP over SHA-1, so sha1 is here as
+# the digest type rsa's OAEP takes, of the digest generation rsa is built
+# on; it hashes nothing else.
+rsa = { version = "0.10" }
+sha1 = { version = "0.11" }
 
 [lints]
 workspace = true
