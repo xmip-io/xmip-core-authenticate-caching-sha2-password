@@ -3,7 +3,7 @@ name = "xmip-core-authenticate-caching-sha2-password"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-repository = "https://github.com/IlleNilsson/xmip-core-authenticate-caching-sha2-password"
+repository = "https://github.com/xmip-io/xmip-core-authenticate-caching-sha2-password"
 description = "Authenticate by caching_sha2_password, MySQL's login plugin: the scramble, the password in full under TLS or sealed to the server's RSA key, and the server's cache and checks. A xmip-core-authenticate technology."
 publish.workspace = true
 

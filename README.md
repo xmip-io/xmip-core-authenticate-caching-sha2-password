@@ -1,6 +1,6 @@
 # xmip-core-authenticate-caching-sha2-password
 
-Authenticate by `caching_sha2_password`, MySQL's login plugin since 8.0 and its only one since 9.0: the scramble, the password in full under TLS or sealed to the server's RSA key, and a far end's cache, claims and checks. A technology of [xmip-core-authenticate](https://github.com/IlleNilsson/xmip-core-authenticate).
+Authenticate by `caching_sha2_password`, MySQL's login plugin since 8.0 and its only one since 9.0: the scramble, the password in full under TLS or sealed to the server's RSA key, and a far end's cache, claims and checks. A technology of [xmip-core-authenticate](https://github.com/xmip-io/xmip-core-authenticate).
 
 Built 2026-12-04, when the owner ruled that *each authentication should be in its module aka repo*. The computation moved here from xmip-core-transport-mysql (`caching_sha2_password.rs`). The transport keeps the MySQL protocol's packets each step travels in, through xmip-core-library-mariadb.
 
@@ -26,4 +26,4 @@ A key asked for in the clear can be swapped on the way by whoever could read the
 ## Verification
 
 The included workflow is manual-only and calls the versioned shared workflow at
-`IlleNilsson/.github@v1`.
+`xmip-io/.github@v1`.
