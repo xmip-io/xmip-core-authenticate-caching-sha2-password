@@ -11,7 +11,7 @@ Both directions:
   - the password in full, NUL ended, after `PERFORM_FULL_AUTHENTICATION` under TLS;
   - a request for the server's key (`REQUEST_PUBLIC_KEY`) in the clear;
   - the password masked with the nonce and sealed to that key with OAEP over SHA-1, as MySQL pads (`seal`).
-  `CachingSha2Presenter` presents a `password` identity this way in the plugin's form (`Frame::Plugin`, `caching_sha2_password`) through `authenticate::present`. It never sends the password as it is on a clear channel.
+    `CachingSha2Presenter` presents a `password` identity this way in the plugin's form (`Frame::Plugin`, `caching_sha2_password`) through `authenticate::present`. It never sends the password as it is on a clear channel.
 - **The server** keeps an account cache (`Cache`), empty until a full login of the account passed the gates. The cache holds `SHA256(SHA256(password))` (`held`), never the password, and the scramble alone proves it after that (`proves`). `CachingSha2Inward` steps a client through `authenticate::admit`:
   - a scramble the cache holds the account for is this mechanism's claim, the nonce and the scramble its proof, which `CachingSha2Authenticator` checks against the same cache; `FAST_AUTH_SUCCESS` goes back once the gates passed it;
   - otherwise it asks for `PERFORM_FULL_AUTHENTICATION`; the password arrives as it is under TLS, or sealed to the server's key in the clear, the key sent first where the client asks;
