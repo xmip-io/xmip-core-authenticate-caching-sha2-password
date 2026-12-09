@@ -1,3 +1,5 @@
+use std::assert_matches;
+
 use authenticate::admit::{Admit, Answer, Gated, Gates, Proving};
 use authenticate::present::{Channel, Identity, Presenter, Step};
 use xcore::{Secret, SecretKind, SecretName};
@@ -15,10 +17,10 @@ const NONCE_BYTES: &[u8; 20] = b"nonce-nonce-nonce-no";
 struct Store(Proving);
 
 impl Gates for Store {
-    fn pass(&self, claim: &Presented) -> Result<(), authenticate::AuthenticateError> {
+    fn pass(&self, claim: &Presented) -> Result<(), AuthenticateError> {
         if claim.mechanism == catalog::password() {
             let right = claim.value == "xmip" && claim.proof(PASSWORD) == Some("secret");
-            return right.ok_or_else(|| authenticate::AuthenticateError::new("the store refuses"));
+            return right.ok_or_else(|| AuthenticateError::new("the store refuses"));
         }
         self.0.pass(claim)
     }
@@ -77,7 +79,7 @@ fn a_full_login_fills_the_cache_and_the_next_takes_the_fast_path() {
     let (cache, admit) = admitting();
     for channel in [Channel::protected(), Channel::clear()] {
         let (refused, _) = login(&admit, "wrong", channel);
-        assert!(matches!(refused, Answer::Refused(_)), "{refused:?}");
+        assert_matches!(refused, Answer::Refused(_));
         assert!(!cache.holds("xmip"), "a refused login caches nothing");
     }
     let (full, asked) = login(&admit, "secret", Channel::clear());
@@ -85,11 +87,13 @@ fn a_full_login_fills_the_cache_and_the_next_takes_the_fast_path() {
         panic!("admitted: {full:?}");
     };
     assert_eq!((user.as_str(), last.as_slice()), ("xmip", &[][..]));
-    assert_eq!(asked[0], [PERFORM_FULL_AUTHENTICATION]);
     assert_eq!(
-        asked[1],
-        ServerKey::public().as_bytes(),
-        "the key, asked for"
+        asked,
+        [
+            vec![PERFORM_FULL_AUTHENTICATION],
+            ServerKey::public().as_bytes().to_vec()
+        ],
+        "the full path, then the key, asked for"
     );
     assert!(cache.holds("xmip"));
     let (fast, asked) = login(&admit, "secret", Channel::clear());
@@ -99,7 +103,7 @@ fn a_full_login_fills_the_cache_and_the_next_takes_the_fast_path() {
     };
     assert_eq!(last, [FAST_AUTH_SUCCESS]);
     let (refused, _) = login(&admit, "wrong", Channel::protected());
-    assert!(matches!(refused, Answer::Refused(_)), "{refused:?}");
+    assert_matches!(refused, Answer::Refused(_));
     assert!(!format!("{cache:?}").contains(&hex::encode(&held("secret"))));
 }
 
@@ -107,7 +111,7 @@ fn a_full_login_fills_the_cache_and_the_next_takes_the_fast_path() {
 fn on_a_protected_channel_the_password_comes_as_it_is() {
     let (cache, admit) = admitting();
     let (full, asked) = login(&admit, "secret", Channel::protected());
-    assert!(matches!(full, Answer::Admitted { .. }), "{full:?}");
+    assert_matches!(full, Answer::Admitted { .. });
     assert_eq!(
         asked,
         [vec![PERFORM_FULL_AUTHENTICATION]],

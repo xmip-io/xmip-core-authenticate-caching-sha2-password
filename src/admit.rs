@@ -138,8 +138,9 @@ struct Answering {
 impl Stage {
     /// The password `sent` in full, NUL ended, `user`'s `password` claim.
     fn in_full(&mut self, user: &str, sent: &[u8]) -> Result<Claim, AuthenticateError> {
-        let password = core::str::from_utf8(sent.trim_suffix(&[0]))
-            .map_err(|_| AuthenticateError::new(format!("the {PLUGIN} password is not UTF-8")))?;
+        let password = str::from_utf8(sent.trim_suffix(&[0])).map_err(|cause| {
+            AuthenticateError::new(format!("the {PLUGIN} password is not UTF-8: {cause}"))
+        })?;
         *self = Self::Claimed((!password.is_empty()).then(|| held(password)));
         Ok(Claim::Presented(
             Presented::passed(catalog::password(), user).with_proof(PASSWORD, password),
