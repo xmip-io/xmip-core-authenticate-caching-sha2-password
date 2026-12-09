@@ -15,12 +15,10 @@ const NONCE_BYTES: &[u8; 20] = b"nonce-nonce-nonce-no";
 struct Store(Proving);
 
 impl Gates for Store {
-    fn pass(&self, claim: &Presented) -> Result<(), String> {
+    fn pass(&self, claim: &Presented) -> Result<(), authenticate::AuthenticateError> {
         if claim.mechanism == catalog::password() {
             let right = claim.value == "xmip" && claim.proof(PASSWORD) == Some("secret");
-            return right
-                .then_some(())
-                .ok_or_else(|| "the store refuses".to_string());
+            return right.ok_or_else(|| authenticate::AuthenticateError::new("the store refuses"));
         }
         self.0.pass(claim)
     }
@@ -36,8 +34,9 @@ fn admitting() -> (Arc<Cache>, Gated) {
 }
 
 fn password(value: &str) -> Secret {
-    let name = SecretName::new("party-x.mysql").expect("a name");
-    Secret::new(name, SecretKind::Password, value.as_bytes().to_vec()).expect("a secret")
+    let name = SecretName::new("party-x.mysql").expect("the secret's name should be valid");
+    Secret::new(name, SecretKind::Password, value.as_bytes().to_vec())
+        .expect("the password should make a secret")
 }
 
 /// One login of `xmip` with `presented` on `channel`, this module's
@@ -47,15 +46,20 @@ fn login(admit: &Gated, presented: &str, channel: Channel) -> (Answer, Vec<Vec<u
     let held = password(presented);
     let mut client = CachingSha2Presenter
         .present(Identity::new("xmip", &held), CACHING_SHA2, &channel)
-        .expect("presented");
+        .expect("a password identity should be presented in the plugin's form");
     let opening = Opening::on(channel)
         .for_user("xmip")
         .with_nonce(NONCE_BYTES);
-    let mut server = admit.exchange(PLUGIN, &opening).expect("offered");
+    let mut server = admit
+        .exchange(PLUGIN, &opening)
+        .expect("the plugin should be offered");
     let mut said = NONCE_BYTES.to_vec();
     let mut challenges = Vec::new();
     loop {
-        let Step::Send(answer) = client.step(&said).expect("a step") else {
+        let Step::Send(answer) = client
+            .step(&said)
+            .expect("the client should answer each step")
+        else {
             panic!("the client waits where the server asked");
         };
         match server.step(answer.bytes()) {
@@ -119,8 +123,11 @@ fn each_step_is_claimed_as_its_stage_says_and_a_stranger_refused() {
         .with_nonce(NONCE_BYTES);
     let inward = CachingSha2Inward::default();
     assert!(inward.open("mysql_native_password", &opening).is_none());
-    let mut empty = inward.open(PLUGIN, &opening).expect("offered");
-    let Claim::Presented(claim) = empty.step(&[]).expect("claimed") else {
+    let mut empty = inward
+        .open(PLUGIN, &opening)
+        .expect("the plugin should be offered");
+    let Claim::Presented(claim) = empty.step(&[]).expect("an empty answer should be claimed")
+    else {
         panic!("a claim");
     };
     assert_eq!(
@@ -134,22 +141,32 @@ fn each_step_is_claimed_as_its_stage_says_and_a_stranger_refused() {
         "an empty password is not cached"
     );
 
-    let mut unsealed = inward.open(PLUGIN, &opening).expect("offered");
+    let mut unsealed = inward
+        .open(PLUGIN, &opening)
+        .expect("the plugin should be offered");
     let full = unsealed
         .step(&scramble("secret", NONCE_BYTES))
-        .expect("asked");
+        .expect("a scramble the cache does not hold should ask for the full path");
     assert_eq!(full, Claim::Challenge(vec![PERFORM_FULL_AUTHENTICATION]));
-    let refused = unsealed.step(b"secret\0").expect_err("unsealed");
+    let refused = unsealed
+        .step(b"secret\0")
+        .expect_err("a password in the clear and not sealed should be refused");
     assert!(refused.message.contains("not sealed"), "{refused}");
     assert!(!refused.message.contains("secret\0"));
 
-    let mut sealed = inward.open(PLUGIN, &opening).expect("offered");
+    let mut sealed = inward
+        .open(PLUGIN, &opening)
+        .expect("the plugin should be offered");
     sealed
         .step(&scramble("secret", NONCE_BYTES))
-        .expect("asked");
+        .expect("a scramble the cache does not hold should ask for the full path");
     let pem = ServerKey::public().as_bytes();
-    let envelope = seal(pem, "secret", NONCE_BYTES).expect("sealed");
-    let Claim::Presented(claim) = sealed.step(&envelope).expect("claimed") else {
+    let envelope =
+        seal(pem, "secret", NONCE_BYTES).expect("the password should seal to the server's key");
+    let Claim::Presented(claim) = sealed
+        .step(&envelope)
+        .expect("the sealed password should be claimed")
+    else {
         panic!("a claim");
     };
     assert_eq!(claim.proof(PASSWORD), Some("secret"), "a key held already");
@@ -157,13 +174,13 @@ fn each_step_is_claimed_as_its_stage_says_and_a_stranger_refused() {
     let bare = Opening::on(Channel::clear());
     let refused = inward
         .open(PLUGIN, &bare)
-        .expect("offered")
+        .expect("the plugin should be offered")
         .step(&[])
-        .expect_err("refused");
+        .expect_err("a far end without user and nonce should be refused");
     assert!(refused.message.contains("gave none"), "{refused}");
     let unproven = Presented::passed(mechanism(), "xmip");
     let refused = CachingSha2Authenticator::default()
         .verify(&unproven)
-        .expect_err("no proof");
+        .expect_err("a claim without proof should be refused");
     assert!(refused.message.contains(NONCE), "{refused}");
 }

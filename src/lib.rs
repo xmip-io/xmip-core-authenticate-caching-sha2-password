@@ -176,17 +176,14 @@ pub fn proves(held: &[u8; 32], nonce: &[u8], response: &[u8]) -> bool {
     let mut salted = Sha256::new();
     salted.update(held);
     salted.update(nonce);
-    let recovered: Vec<u8> = salted
-        .finish()
-        .iter()
-        .zip(response)
-        .map(|(a, b)| a ^ b)
-        .collect();
+    let salted = salted.finish();
+    let recovered: [u8; 32] = core::array::from_fn(|at| salted[at] ^ response[at]);
     codec::constant_time::equal(&sha256(&recovered), held)
 }
 
 /// The server's key: made in this process once, the PEM of its public half
 /// what a client in the clear asks for.
+#[derive(Debug)]
 pub struct ServerKey;
 
 impl ServerKey {
@@ -221,10 +218,11 @@ impl ServerKey {
     /// or the first time a client in the clear asks for it.
     fn key() -> &'static (PrivateKey, String) {
         static KEY: LazyLock<(PrivateKey, String)> = LazyLock::new(|| {
-            let private = PrivateKey::new(&mut Random, KEY_BITS).expect("an RSA key");
+            let private = PrivateKey::new(&mut Random, KEY_BITS)
+                .expect("an RSA key should be made from the operating system's random source");
             let public = PublicKey::from(&private)
                 .to_public_key_pem(LineEnding::LF)
-                .expect("a public key in PEM");
+                .expect("the public half should write as PEM");
             (private, public)
         });
         &KEY
@@ -232,12 +230,12 @@ impl ServerKey {
 }
 
 /// The operating system's random source, as RSA draws from it: a source
-/// that never fails (`rand_core` 0.10's `TryRng` with an `Infallible`
-/// error, which makes it a `CryptoRng` as well).
+/// that never fails (`rand_core` 0.10's `TryRng` with the never type `!`
+/// as its error, which makes it a `CryptoRng` as well).
 struct Random;
 
 impl rsa::rand_core::TryRng for Random {
-    type Error = core::convert::Infallible;
+    type Error = !;
 
     fn try_next_u32(&mut self) -> core::result::Result<u32, Self::Error> {
         Ok(u32::from_le_bytes(codec::random::array()))
@@ -284,9 +282,9 @@ mod tests {
             "a password longer than its nonce",
             NONCE,
         )
-        .expect("sealed");
+        .expect("the password should seal to the server's key");
         assert_eq!(
-            ServerKey::open(&sealed, NONCE).expect("opened"),
+            ServerKey::open(&sealed, NONCE).expect("the server's key should open its envelope"),
             b"a password longer than its nonce\0"
         );
         assert_ne!(
@@ -301,20 +299,21 @@ mod tests {
     #[test]
     fn each_step_the_server_asks_for_is_answered_and_a_stranger_refused() {
         let step = |asked: &[u8], protected| answer(asked, "secret", NONCE, protected);
-        assert_eq!(step(&[FAST_AUTH_SUCCESS], false).expect("ok"), None);
+        let known = "a step the plugin knows should be answered";
+        assert_eq!(step(&[FAST_AUTH_SUCCESS], false).expect(known), None);
         assert_eq!(
-            step(&[PERFORM_FULL_AUTHENTICATION], true).expect("tls"),
+            step(&[PERFORM_FULL_AUTHENTICATION], true).expect(known),
             Some(b"secret\0".to_vec())
         );
         assert_eq!(
-            step(&[PERFORM_FULL_AUTHENTICATION], false).expect("key"),
+            step(&[PERFORM_FULL_AUTHENTICATION], false).expect(known),
             Some(vec![REQUEST_PUBLIC_KEY])
         );
         let sealed = step(ServerKey::public().as_bytes(), false)
-            .expect("sealed")
-            .expect("sent");
+            .expect("the password should seal to the server's key")
+            .expect("the sealed password should be sent");
         assert_eq!(ServerKey::open(&sealed, NONCE), Some(in_full("secret")));
-        let refused = step(&[9], false).expect_err("a stranger step");
+        let refused = step(&[9], false).expect_err("a stranger step should be refused");
         assert!(refused.message.contains(PLUGIN), "{refused}");
     }
 
