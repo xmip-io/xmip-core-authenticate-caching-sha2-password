@@ -73,9 +73,8 @@ impl Cache {
 /// The users alone: what is held of a password is never printed.
 impl fmt::Debug for Cache {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let held = self.held.locked();
         f.debug_tuple("Cache")
-            .field(&held.keys().collect::<Vec<_>>())
+            .field(&self.held.locked().keys())
             .finish()
     }
 }
@@ -136,13 +135,13 @@ struct Answering {
     stage: Stage,
 }
 
-impl Answering {
-    /// The password `sent` in full, NUL ended, a `password` claim.
-    fn in_full(&mut self, user: String, sent: &[u8]) -> Result<Claim, AuthenticateError> {
-        let sent = sent.strip_suffix(&[0]).unwrap_or(sent);
-        let password = core::str::from_utf8(sent)
-            .map_err(|_| AuthenticateError::new(format!("the {PLUGIN} password is not UTF-8")))?;
-        self.stage = Stage::Claimed((!password.is_empty()).then(|| held(password)));
+impl Stage {
+    /// The password `sent` in full, NUL ended, `user`'s `password` claim.
+    fn in_full(&mut self, user: &str, sent: &[u8]) -> Result<Claim, AuthenticateError> {
+        let password = str::from_utf8(sent.trim_suffix(&[0])).map_err(|cause| {
+            AuthenticateError::new(format!("the {PLUGIN} password is not UTF-8: {cause}"))
+        })?;
+        *self = Self::Claimed((!password.is_empty()).then(|| held(password)));
         Ok(Claim::Presented(
             Presented::passed(catalog::password(), user).with_proof(PASSWORD, password),
         ))
@@ -151,19 +150,19 @@ impl Answering {
 
 impl Claiming for Answering {
     fn step(&mut self, response: &[u8]) -> Result<Claim, AuthenticateError> {
-        let (Some(user), Some(nonce)) = (self.user.clone(), self.nonce.clone()) else {
+        let (Some(user), Some(nonce)) = (self.user.as_deref(), self.nonce.as_deref()) else {
             return Err(AuthenticateError::new(format!(
                 "{PLUGIN} is opened with the user and the nonce its handshake settled, and \
                  this far end gave none"
             )));
         };
         match self.stage {
-            Stage::Scramble if response.is_empty() => self.in_full(user, response),
-            Stage::Scramble if self.cache.holds(&user) => {
+            Stage::Scramble if response.is_empty() => self.stage.in_full(user, response),
+            Stage::Scramble if self.cache.holds(user) => {
                 self.stage = Stage::Fast;
                 Ok(Claim::Presented(
                     Presented::passed(mechanism(), user)
-                        .with_proof(NONCE, hex::encode(&nonce))
+                        .with_proof(NONCE, hex::encode(nonce))
                         .with_proof(ANSWER, hex::encode(response)),
                 ))
             }
@@ -171,19 +170,19 @@ impl Claiming for Answering {
                 self.stage = Stage::Full;
                 Ok(Claim::Challenge(vec![PERFORM_FULL_AUTHENTICATION]))
             }
-            Stage::Full if self.protected => self.in_full(user, response),
+            Stage::Full if self.protected => self.stage.in_full(user, response),
             Stage::Full if response == [REQUEST_PUBLIC_KEY] => {
                 self.stage = Stage::Sealed;
                 Ok(Claim::Challenge(ServerKey::public().as_bytes().to_vec()))
             }
             Stage::Full | Stage::Sealed => {
-                let opened = ServerKey::open(response, &nonce).ok_or_else(|| {
+                let opened = ServerKey::open(response, nonce).ok_or_else(|| {
                     AuthenticateError::new(format!(
                         "the {PLUGIN} password reached this far end in the clear and not \
                          sealed to its key"
                     ))
                 })?;
-                self.in_full(user, &opened)
+                self.stage.in_full(user, &opened)
             }
             Stage::Fast | Stage::Claimed(_) => Err(AuthenticateError::new(format!(
                 "the {PLUGIN} client spoke after its claim"

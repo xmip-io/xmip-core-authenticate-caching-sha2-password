@@ -93,13 +93,17 @@ mod tests {
     const NONCE: &[u8; 20] = b"nonce-nonce-nonce-no";
 
     fn password(value: &str) -> Secret {
-        let name = SecretName::new("party-x.mysql").expect("a name");
-        Secret::new(name, SecretKind::Password, value.as_bytes().to_vec()).expect("a secret")
+        let name = SecretName::new("party-x.mysql").expect("the secret's name should be valid");
+        Secret::new(name, SecretKind::Password, value.as_bytes().to_vec())
+            .expect("the password should make a secret")
     }
 
     /// What `exchange` sends for `challenge`, where it sends anything.
     fn sent(exchange: &mut dyn Exchange, challenge: &[u8]) -> Option<Vec<u8>> {
-        match exchange.step(challenge).expect("a step") {
+        match exchange
+            .step(challenge)
+            .expect("each step the server asks should be answered")
+        {
             Step::Send(said) => Some(said.bytes().to_vec()),
             Step::Done => None,
         }
@@ -111,7 +115,7 @@ mod tests {
         let identity = Identity::new("xmip-out", &held);
         let mut exchange = CachingSha2Presenter
             .present(identity, CACHING_SHA2, &Channel::clear())
-            .expect("presented");
+            .expect("a password identity should be presented in the plugin's form");
         assert_eq!(
             sent(&mut *exchange, NONCE),
             Some(scramble("drawn-1", NONCE))
@@ -121,7 +125,8 @@ mod tests {
             Some(vec![REQUEST_PUBLIC_KEY]),
             "never the password as it is"
         );
-        let sealed = sent(&mut *exchange, ServerKey::public().as_bytes()).expect("sealed");
+        let sealed = sent(&mut *exchange, ServerKey::public().as_bytes())
+            .expect("the password sealed to the key should be sent");
         assert_eq!(
             ServerKey::open(&sealed, NONCE),
             Some(crate::in_full("drawn-1"))
@@ -135,13 +140,15 @@ mod tests {
         let identity = Identity::new("xmip-out", &held);
         let mut exchange = CachingSha2Presenter
             .present(identity, CACHING_SHA2, &Channel::protected())
-            .expect("presented");
+            .expect("a password identity should be presented in the plugin's form");
         assert!(sent(&mut *exchange, NONCE).is_some(), "the scramble");
         assert_eq!(
             sent(&mut *exchange, &[PERFORM_FULL_AUTHENTICATION]),
             Some(b"drawn-2\0".to_vec())
         );
-        let refused = exchange.step(&[9]).expect_err("a stranger step");
+        let refused = exchange
+            .step(&[9])
+            .expect_err("a stranger step should be refused");
         assert!(refused.message.contains(PLUGIN), "{refused}");
         assert!(!refused.message.contains("drawn-2"), "{refused}");
     }

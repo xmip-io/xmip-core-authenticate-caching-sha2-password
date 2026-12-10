@@ -1,4 +1,7 @@
 #![forbid(unsafe_code)]
+// A Party's bytes and text are read here: every offset, length and index is
+// checked and refused when it does not fit, never wrapped or a panic.
+#![warn(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 
 //! Authenticate by `caching_sha2_password`, MySQL's login plugin since 8.0
 //! and its only one since 9.0, which removed `mysql_native_password`. Both
@@ -37,6 +40,7 @@
 use std::sync::LazyLock;
 
 use authenticate::AuthenticateError;
+use authenticate::zeroed::Zeroizing;
 use codec::digest::{Sha256, sha256};
 use rsa::pkcs1::DecodeRsaPublicKey;
 use rsa::pkcs8::{DecodePublicKey, EncodePublicKey, LineEnding};
@@ -80,9 +84,11 @@ pub fn scramble(password: &str, nonce: &[u8]) -> Vec<u8> {
     if password.is_empty() {
         return Vec::new();
     }
-    let first = sha256(password.as_bytes());
+    // SHA256(password) passes the fast path as the password does:
+    // overwritten as it is dropped.
+    let first = Zeroizing::new(sha256(password.as_bytes()));
     let mut third = Sha256::new();
-    third.update(&sha256(&first));
+    third.update(&sha256(first.as_slice()));
     third.update(nonce);
     let third = third.finish();
     first.iter().zip(third.iter()).map(|(a, b)| a ^ b).collect()
@@ -92,7 +98,7 @@ pub fn scramble(password: &str, nonce: &[u8]) -> Vec<u8> {
 /// comes out of the RSA envelope in the clear.
 #[must_use]
 pub fn in_full(password: &str) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(password.len() + 1);
+    let mut bytes = Vec::with_capacity(password.len().saturating_add(1));
     bytes.extend_from_slice(password.as_bytes());
     bytes.push(0);
     bytes
@@ -119,14 +125,18 @@ fn masked(bytes: &[u8], nonce: &[u8]) -> Vec<u8> {
 /// Where `pem` is not an RSA public key, or the password is too long for
 /// the key.
 pub fn seal(pem: &[u8], password: &str, nonce: &[u8]) -> Result<Vec<u8>, AuthenticateError> {
-    let text = std::str::from_utf8(pem)
-        .map_err(|_| AuthenticateError::new("the server's public key is not text"))?
+    let text = str::from_utf8(pem)
+        .map_err(|cause| {
+            AuthenticateError::new(format!("the server's public key is not text: {cause}"))
+        })?
         .trim_end_matches('\0');
     let key = PublicKey::from_public_key_pem(text)
         .or_else(|_| PublicKey::from_pkcs1_pem(text))
         .map_err(|e| AuthenticateError::new(format!("the server's public key: {e}")))?;
-    let clear = masked(&in_full(password), nonce);
-    key.encrypt(&mut Random, Oaep::<sha1::Sha1>::new(), &clear)
+    // The password in full, and masked, overwritten as each is dropped.
+    let whole = Zeroizing::new(in_full(password));
+    let clear = Zeroizing::new(masked(whole.as_slice(), nonce));
+    key.encrypt(&mut Random, Oaep::<sha1::Sha1>::new(), clear.as_slice())
         .map_err(|e| AuthenticateError::new(format!("encrypting the password: {e}")))
 }
 
@@ -176,17 +186,19 @@ pub fn proves(held: &[u8; 32], nonce: &[u8], response: &[u8]) -> bool {
     let mut salted = Sha256::new();
     salted.update(held);
     salted.update(nonce);
-    let recovered: Vec<u8> = salted
-        .finish()
-        .iter()
-        .zip(response)
-        .map(|(a, b)| a ^ b)
-        .collect();
-    codec::constant_time::equal(&sha256(&recovered), held)
+    // The answer is the digest's length, checked above, so every byte of
+    // the salted digest is paired. What is recovered is SHA256(password),
+    // overwritten as it is dropped.
+    let mut recovered = Zeroizing::new(salted.finish());
+    for (byte, answered) in recovered.iter_mut().zip(response) {
+        *byte ^= answered;
+    }
+    codec::constant_time::equal(&sha256(recovered.as_slice()), held)
 }
 
 /// The server's key: made in this process once, the PEM of its public half
 /// what a client in the clear asks for.
+#[derive(Debug)]
 pub struct ServerKey;
 
 impl ServerKey {
@@ -195,6 +207,11 @@ impl ServerKey {
     /// key on a loaded machine outlasted the loopback's two seconds while
     /// the clients of one pair's rounds waited for it (the System Tests,
     /// 2026-11-13).
+    ///
+    /// # Panics
+    ///
+    /// Where RSA cannot make the key, which never happens; [`Self::public`]
+    /// and [`Self::open`] make it as well where it is not made yet.
     pub fn ready() {
         Self::key();
     }
@@ -219,12 +236,23 @@ impl ServerKey {
 
     /// The key this process's servers hold, made once, by [`Self::ready`]
     /// or the first time a client in the clear asks for it.
+    ///
+    /// # Panics
+    ///
+    /// Where RSA refuses to make a key of [`KEY_BITS`] from a source that
+    /// never fails, or to write its public half as PEM: neither happens.
     fn key() -> &'static (PrivateKey, String) {
+        #[expect(
+            clippy::expect_used,
+            reason = "a 2048-bit key from a source that never fails, and its PEM, are made \
+                      once before any client: an invariant, not an outcome"
+        )]
         static KEY: LazyLock<(PrivateKey, String)> = LazyLock::new(|| {
-            let private = PrivateKey::new(&mut Random, KEY_BITS).expect("an RSA key");
+            let private = PrivateKey::new(&mut Random, KEY_BITS)
+                .expect("an RSA key should be made from the operating system's random source");
             let public = PublicKey::from(&private)
                 .to_public_key_pem(LineEnding::LF)
-                .expect("a public key in PEM");
+                .expect("the public half should write as PEM");
             (private, public)
         });
         &KEY
@@ -232,22 +260,22 @@ impl ServerKey {
 }
 
 /// The operating system's random source, as RSA draws from it: a source
-/// that never fails (`rand_core` 0.10's `TryRng` with an `Infallible`
-/// error, which makes it a `CryptoRng` as well).
+/// that never fails (`rand_core` 0.10's `TryRng` with the never type `!`
+/// as its error, which makes it a `CryptoRng` as well).
 struct Random;
 
 impl rsa::rand_core::TryRng for Random {
-    type Error = core::convert::Infallible;
+    type Error = !;
 
-    fn try_next_u32(&mut self) -> core::result::Result<u32, Self::Error> {
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
         Ok(u32::from_le_bytes(codec::random::array()))
     }
 
-    fn try_next_u64(&mut self) -> core::result::Result<u64, Self::Error> {
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
         Ok(u64::from_le_bytes(codec::random::array()))
     }
 
-    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> core::result::Result<(), Self::Error> {
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), Self::Error> {
         codec::random::fill(dest);
         Ok(())
     }
@@ -284,9 +312,9 @@ mod tests {
             "a password longer than its nonce",
             NONCE,
         )
-        .expect("sealed");
+        .expect("the password should seal to the server's key");
         assert_eq!(
-            ServerKey::open(&sealed, NONCE).expect("opened"),
+            ServerKey::open(&sealed, NONCE).expect("the server's key should open its envelope"),
             b"a password longer than its nonce\0"
         );
         assert_ne!(
@@ -301,20 +329,21 @@ mod tests {
     #[test]
     fn each_step_the_server_asks_for_is_answered_and_a_stranger_refused() {
         let step = |asked: &[u8], protected| answer(asked, "secret", NONCE, protected);
-        assert_eq!(step(&[FAST_AUTH_SUCCESS], false).expect("ok"), None);
+        let known = "a step the plugin knows should be answered";
+        assert_eq!(step(&[FAST_AUTH_SUCCESS], false).expect(known), None);
         assert_eq!(
-            step(&[PERFORM_FULL_AUTHENTICATION], true).expect("tls"),
+            step(&[PERFORM_FULL_AUTHENTICATION], true).expect(known),
             Some(b"secret\0".to_vec())
         );
         assert_eq!(
-            step(&[PERFORM_FULL_AUTHENTICATION], false).expect("key"),
+            step(&[PERFORM_FULL_AUTHENTICATION], false).expect(known),
             Some(vec![REQUEST_PUBLIC_KEY])
         );
         let sealed = step(ServerKey::public().as_bytes(), false)
-            .expect("sealed")
-            .expect("sent");
+            .expect("the password should seal to the server's key")
+            .expect("the sealed password should be sent");
         assert_eq!(ServerKey::open(&sealed, NONCE), Some(in_full("secret")));
-        let refused = step(&[9], false).expect_err("a stranger step");
+        let refused = step(&[9], false).expect_err("a stranger step should be refused");
         assert!(refused.message.contains(PLUGIN), "{refused}");
     }
 
